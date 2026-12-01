@@ -98,3 +98,12 @@ dialog::backdrop{backdrop-filter:blur(2px)}
 .idea{text-align:left;background:#3a2f57;border-color:#7b66b3;line-height:1.5;font-weight:600}
 .idea:hover{background:#483a6c}
 .extag{display:inline-block;margin-left:6px;padding:0 6px;background:var(--mint);color:#0f3b2c;font-size:11px;font-weight:700;vertical-align:middle}
+
+/* 評分報告 */
+.dim{background:#18152c;border:2px solid var(--edge);border-left:6px solid var(--gold);padding:10px 14px;margin:10px 0}
+.dim>b{display:block;color:var(--gold);margin-bottom:4px}
+.crit{margin:6px 0;line-height:1.5}
+.crit span{display:inline-grid;place-items:center;width:22px;height:22px;margin-right:6px;font-weight:700}
+.crit.full span{background:var(--mint);color:#0f3b2c}.crit.part span{background:var(--gold);color:#302033}.crit.none span{background:var(--pink);color:#4a1226}
+.crit .tip{color:#c4b4ce;margin-left:32px;display:inline-block}
+
