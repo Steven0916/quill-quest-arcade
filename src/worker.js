@@ -153,6 +153,30 @@ const STUDENT_DAYS = 30;
 const hanLen = s => (String(s).match(/\p{Script=Han}/gu) || []).length;
 const jsonOnly = req => (req.headers.get('content-type') || '').includes('application/json');
 
+
+// ---- 學生 6 碼密碼：用 Worker 金鑰（PIN_KEY）加密後存放，老師登入後可以解開查看 ----
+const fromHex = h => Uint8Array.from(h.match(/../g).map(x => parseInt(x, 16)));
+async function pinKey(env) {
+  if (!/^[0-9a-f]{64}$/.test(env.PIN_KEY || '')) return null;
+  return crypto.subtle.importKey('raw', fromHex(env.PIN_KEY), 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+async function encPin(env, pin) {
+  const key = await pinKey(env); if (!key) return null;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  return toHex(iv) + ':' + toHex(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(pin)));
+}
+async function decPin(env, s) {
+  try {
+    const key = await pinKey(env); if (!key || !s) return null;
+    const [iv, ct] = s.split(':');
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromHex(iv) }, key, fromHex(ct)));
+  } catch { return null; }
+}
+const WEAK_PINS = new Set(['123456', '654321', '012345', '543210', '123123', '121212', '112233', '000000']);
+const checkPin = p => /^\d{6}$/.test(p) ? (/^(\d)\1{5}$/.test(p) || WEAK_PINS.has(p) ? '這組密碼太容易被猜到，請換一組' : '') : '密碼要剛好 6 個數字';
+const randPin = () => { let p; do { p = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0'); } while (checkPin(p)); return p; };
+const MAX_FAILS = 5, LOCK_MINUTES = 10;
+
 async function currentStudent(req, env) {
   const t = getCookie(req, 'qq_stu');
   if (!/^[0-9a-f]{64}$/.test(t)) return null;
@@ -186,28 +210,70 @@ async function handleStudent(req, env, url, ip) {
 
   let b; try { b = await req.json(); } catch { return json({ error: '資料格式錯誤' }, 400); }
 
-  if (p === '/api/student/login') {
-    if (await limited(env.RL_STU, 'stu:' + ip)) return json({ error: '嘗試太多次了，請 1 分鐘後再試' }, 429);
+  // 共同：驗證班級代碼、姓名、座號
+  const common = async () => {
     const code = String(b.code || '').toUpperCase().replace(/\s/g, '');
     const seat = Math.floor(Number(b.seat));
     const raw = String(b.name || '').trim();
     const name = cleanName(raw);
-    if (!/^[A-Z2-9]{6}$/.test(code)) return json({ error: '班級代碼是 6 個英文字母或數字，請向老師確認' }, 400);
-    if (!raw || (name === DEFAULT_NAME && raw !== DEFAULT_NAME)) return json({ error: '請輸入可以使用的姓名或暱稱（最多 12 字）' }, 400);
-    if (!Number.isFinite(seat) || seat < 1 || seat > 99) return json({ error: '座號請輸入 1～99' }, 400);
+    if (!/^[A-Z2-9]{6}$/.test(code)) return { err: json({ error: '班級代碼是 6 個英文字母或數字，請向老師確認' }, 400) };
+    if (!raw || (name === DEFAULT_NAME && raw !== DEFAULT_NAME)) return { err: json({ error: '請輸入可以使用的姓名或暱稱（最多 12 字）' }, 400) };
+    if (!Number.isFinite(seat) || seat < 1 || seat > 99) return { err: json({ error: '座號請輸入 1～99' }, 400) };
     const cls = await env.DB.prepare('SELECT id, name FROM classes WHERE code = ?').bind(code).first();
-    if (!cls) return json({ error: '找不到這個班級代碼，請再確認' }, 401);
-    let st = await env.DB.prepare('SELECT id, name, seat FROM students WHERE class_id = ? AND seat = ? AND name = ?').bind(cls.id, seat, name).first();
-    if (!st) {
-      const n = await env.DB.prepare('SELECT COUNT(*) n FROM students WHERE class_id = ?').bind(cls.id).first();
-      if (n.n >= MAX_STUDENTS) return json({ error: '這個班級的人數已滿，請聯絡老師' }, 429);
-      await env.DB.prepare('INSERT OR IGNORE INTO students (class_id, name, seat) VALUES (?, ?, ?)').bind(cls.id, name, seat).run();
-      st = await env.DB.prepare('SELECT id, name, seat FROM students WHERE class_id = ? AND seat = ? AND name = ?').bind(cls.id, seat, name).first();
-    }
+    if (!cls) return { err: json({ error: '找不到這個班級代碼，請再確認' }, 401) };
+    return { cls, name, seat };
+  };
+  const openSession = async (st, cls) => {
     const token = randHex(32);
     await env.DB.prepare("INSERT INTO student_sessions (token_hash, student_id, expires_at) VALUES (?, ?, datetime('now', ?))")
       .bind(await sha256(token), st.id, `+${STUDENT_DAYS} days`).run();
     return json({ student: { name: st.name, seat: st.seat, cls: cls.name } }, 200, { 'set-cookie': cookie('qq_stu', token, STUDENT_DAYS * 86400, secure) });
+  };
+
+  if (p === '/api/student/login') {
+    if (await limited(env.RL_STU, 'stu:' + ip)) return json({ error: '嘗試太多次了，請 1 分鐘後再試' }, 429);
+    const c = await common(); if (c.err) return c.err;
+    const st = await env.DB.prepare("SELECT id, name, seat, pin_enc, fails, (locked_until IS NOT NULL AND locked_until > datetime('now')) AS locked FROM students WHERE class_id = ? AND seat = ? AND name = ?").bind(c.cls.id, c.seat, c.name).first();
+    if (!st) return json({ error: '找不到這位同學。如果是第一次使用，請按「第一次使用」設定密碼。', code: 'nouser' }, 404);
+    if (!st.pin_enc) return json({ error: '這個帳號還沒有密碼，請請老師協助重設。', code: 'nopin' }, 403);
+    if (st.locked) return json({ error: '密碼錯誤太多次，已暫時鎖住。請 ' + LOCK_MINUTES + ' 分鐘後再試，或請老師幫你查看密碼。', code: 'locked' }, 429);
+    const real = await decPin(env, st.pin_enc);
+    if (real === null) return json({ error: '系統暫時無法驗證密碼，請請老師協助重設。' }, 503);
+    if (!safeEq(String(b.pin || ''), real)) {
+      const n = st.fails + 1;
+      if (n >= MAX_FAILS) await env.DB.prepare("UPDATE students SET fails = 0, locked_until = datetime('now', ?) WHERE id = ?").bind(`+${LOCK_MINUTES} minutes`, st.id).run();
+      else await env.DB.prepare('UPDATE students SET fails = ? WHERE id = ?').bind(n, st.id).run();
+      return json({ error: n >= MAX_FAILS ? '密碼錯誤太多次，已暫時鎖住 ' + LOCK_MINUTES + ' 分鐘。可以請老師幫你查看密碼。' : '密碼不對喔（還可以再試 ' + (MAX_FAILS - n) + ' 次）。忘記的話，請老師幫你查看密碼。', code: 'badpin' }, 401);
+    }
+    if (st.fails) await env.DB.prepare('UPDATE students SET fails = 0, locked_until = NULL WHERE id = ?').bind(st.id).run();
+    return openSession(st, c.cls);
+  }
+
+  if (p === '/api/student/register') {
+    if (await limited(env.RL_STU, 'stu:' + ip)) return json({ error: '嘗試太多次了，請 1 分鐘後再試' }, 429);
+    const c = await common(); if (c.err) return c.err;
+    const pin = String(b.pin || '');
+    const bad = checkPin(pin); if (bad) return json({ error: bad }, 400);
+    const pe = await encPin(env, pin);
+    if (!pe) return json({ error: '系統尚未設定好密碼功能，請聯絡老師' }, 503);
+    const n = await env.DB.prepare('SELECT COUNT(*) n FROM students WHERE class_id = ?').bind(c.cls.id).first();
+    if (n.n >= MAX_STUDENTS) return json({ error: '這個班級的人數已滿，請聯絡老師' }, 429);
+    const ins = await env.DB.prepare('INSERT OR IGNORE INTO students (class_id, name, seat, pin_enc) VALUES (?, ?, ?, ?)').bind(c.cls.id, c.name, c.seat, pe).run();
+    if (!ins.meta.changes) return json({ error: '這個姓名和座號已經註冊過了，請直接登入。忘記密碼請請老師幫你查看。', code: 'exists' }, 409);
+    const st = await env.DB.prepare('SELECT id, name, seat FROM students WHERE class_id = ? AND seat = ? AND name = ?').bind(c.cls.id, c.seat, c.name).first();
+    return openSession(st, c.cls);
+  }
+
+  if (p === '/api/student/pin') {
+    const s = await currentStudent(req, env);
+    if (!s) return json({ error: '請先登入' }, 401);
+    if (await limited(env.RL, 'pin:' + s.id)) return json({ error: '操作太頻繁，請稍後再試' }, 429);
+    const row = await env.DB.prepare('SELECT pin_enc FROM students WHERE id = ?').bind(s.id).first();
+    const real = await decPin(env, row && row.pin_enc);
+    if (real === null || !safeEq(String(b.old || ''), real)) return json({ error: '目前的密碼不對' }, 401);
+    const bad = checkPin(String(b.pin || '')); if (bad) return json({ error: bad }, 400);
+    await env.DB.prepare('UPDATE students SET pin_enc = ?, fails = 0, locked_until = NULL WHERE id = ?').bind(await encPin(env, String(b.pin)), s.id).run();
+    return json({ ok: true });
   }
 
   if (p === '/api/student/essays') {
@@ -300,7 +366,7 @@ async function handleTeacherData(req, env, url, me) {
       const c = await ownClass(env, me, Math.floor(Number(url.searchParams.get('class'))));
       if (!c) return json({ error: '找不到班級' }, 404);
       const { results } = await env.DB.prepare(
-        'SELECT s.id, s.name, s.seat, (SELECT COUNT(*) FROM essays e WHERE e.student_id = s.id) AS essays FROM students s WHERE s.class_id = ? ORDER BY s.seat, s.name'
+        'SELECT s.id, s.name, s.seat, (s.pin_enc IS NOT NULL) AS haspin, (SELECT COUNT(*) FROM essays e WHERE e.student_id = s.id) AS essays FROM students s WHERE s.class_id = ? ORDER BY s.seat, s.name'
       ).bind(c.id).all();
       return json(results);
     }
@@ -309,6 +375,15 @@ async function handleTeacherData(req, env, url, me) {
     let b; try { b = await req.json(); } catch { return json({ error: 'bad json' }, 400); }
     const st = await ownStudent(env, me, Math.floor(Number(b.id)));
     if (!st) return json({ error: '找不到學生' }, 404);
+    if (b.action === 'resetpin') {
+      const pin = randPin(), pe = await encPin(env, pin);
+      if (!pe) return json({ error: '系統尚未設定好密碼功能' }, 503);
+      await env.DB.batch([
+        env.DB.prepare('UPDATE students SET pin_enc = ?, fails = 0, locked_until = NULL WHERE id = ?').bind(pe, st.id),
+        env.DB.prepare('DELETE FROM student_sessions WHERE student_id = ?').bind(st.id)
+      ]);
+      return json({ ok: true, pin });
+    }
     if (b.action === 'delete') {
       await env.DB.batch([
         env.DB.prepare('DELETE FROM essays WHERE student_id = ?').bind(st.id),
@@ -318,6 +393,13 @@ async function handleTeacherData(req, env, url, me) {
       return json({ ok: true });
     }
     return json({ error: 'bad action' }, 400);
+  }
+
+  if (p === '/api/teacher/pin' && req.method === 'GET') {
+    const st = await ownStudent(env, me, Math.floor(Number(url.searchParams.get('student'))));
+    if (!st) return json({ error: '找不到學生' }, 404);
+    const row = await env.DB.prepare('SELECT pin_enc FROM students WHERE id = ?').bind(st.id).first();
+    return json({ pin: await decPin(env, row && row.pin_enc) });
   }
 
   if (p === '/api/teacher/essays' && req.method === 'GET') {

@@ -122,10 +122,22 @@ async function students(cid, cname) {
   v.innerHTML = '<p>載入中…</p>';
   const { ok, d } = await get('/api/teacher/students?class=' + cid);
   if (!ok) { v.innerHTML = '<p class="err">無法載入學生。</p>'; return; }
-  v.innerHTML = `<h2>${esc(cname)} · 學生（${d.length}）</h2>${d.length ? `<div style="overflow-x:auto"><table><tr><th>座號</th><th>姓名／暱稱</th><th>作文數</th><th></th></tr>${d.map(s => `<tr><td>${s.seat}</td><td>${esc(s.name)}</td><td>${s.essays}</td><td><button class="mini" data-a="essays" data-id="${s.id}">查看作文</button> <button class="mini" data-a="del" data-id="${s.id}">刪除</button></td></tr>`).join('')}</table></div><p class="hint">學生輸入錯誤的姓名或座號會變成另一位學生，可以在這裡刪除（作文也會一併刪除）。</p>` : '<p class="hint">還沒有學生登入過。</p>'}<div id="essview"></div>`;
+  v.innerHTML = `<h2>${esc(cname)} · 學生（${d.length}）</h2>${d.length ? `<div style="overflow-x:auto"><table><tr><th>座號</th><th>姓名／暱稱</th><th>作文數</th><th>密碼</th><th></th></tr>${d.map(s => `<tr><td>${s.seat}</td><td>${esc(s.name)}</td><td>${s.essays}</td><td class="pincell" data-id="${s.id}">${s.haspin ? `<button class="mini" data-a="pin" data-id="${s.id}">查看密碼</button>` : '<small>尚未設定</small>'} <button class="mini" data-a="resetpin" data-id="${s.id}">重設密碼</button></td><td><button class="mini" data-a="essays" data-id="${s.id}">查看作文</button> <button class="mini" data-a="del" data-id="${s.id}">刪除</button></td></tr>`).join('')}</table></div><p class="hint">學生忘記密碼時，按「查看密碼」告訴他；也可以「重設密碼」產生一組新的。學生輸入錯誤的姓名或座號會變成另一位學生，可以在這裡刪除（作文也會一併刪除）。</p><p class="err" id="smsg"></p>` : '<p class="hint">還沒有學生登入過。</p>'}<div id="essview"></div>`;
   v.querySelectorAll('button[data-a]').forEach(b => {
     const id = +b.dataset.id, label = b.textContent;
     if (b.dataset.a === 'essays') b.onclick = () => essays(id);
+    else if (b.dataset.a === 'pin') b.onclick = async () => {
+      const r = await get('/api/teacher/pin?student=' + id), cell = b.parentElement;
+      cell.innerHTML = `<b style="font:16px 'Press Start 2P','Courier New',monospace;color:var(--gold);letter-spacing:2px">${esc(r.d.pin || '無法解開')}</b>`;
+      setTimeout(() => { if (cell.isConnected) students(cid, cname); }, 15000);
+    };
+    else if (b.dataset.a === 'resetpin') confirm2(b, label, async () => {
+      const r = await post('/api/teacher/students', { action: 'resetpin', id }), j = await r.json().catch(() => ({}));
+      if (!r.ok) { $('#smsg').textContent = j.error || '重設失敗'; return; }
+      const cell = b.parentElement;
+      cell.innerHTML = `新密碼：<b style="font:16px 'Press Start 2P','Courier New',monospace;color:var(--gold);letter-spacing:2px">${esc(j.pin)}</b>`;
+      setTimeout(() => { if (cell.isConnected) students(cid, cname); }, 20000);
+    });
     else confirm2(b, label, async () => { const r = await post('/api/teacher/students', { action: 'delete', id }); if (r.ok) { classes().then(() => students(cid, cname)); } });
   });
 }

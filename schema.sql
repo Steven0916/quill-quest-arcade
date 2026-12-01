@@ -51,6 +51,9 @@ CREATE TABLE IF NOT EXISTS students (
   class_id INTEGER NOT NULL,
   name TEXT NOT NULL COLLATE NOCASE,
   seat INTEGER NOT NULL,
+  pin_enc TEXT,
+  fails INTEGER NOT NULL DEFAULT 0,
+  locked_until TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now','+8 hours')),
   UNIQUE (class_id, seat, name)
 );
