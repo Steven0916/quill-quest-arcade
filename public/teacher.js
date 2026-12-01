@@ -62,7 +62,7 @@ async function dashboard(me) {
   const mS = Math.max(0, ...s.stages.map(x => x.n)), mD = Math.max(0, ...s.daily.map(x => x.n));
   view.innerHTML = `<div class="box"><small class="pixel" style="color:var(--mint)">${esc(ROLE[me.role])} · ${esc(me.username)}</small><h2>學習統計</h2>
 <div class="tabs">${tabs}</div>
-<div class="stats"><div class="stat"><small>答錯總次數</small><b>${s.players.n}</b></div><div class="stat"><small>有答錯紀錄的學生</small><b>${s.players.p}</b></div><div class="stat"><small>通關人次</small><b>${total}</b></div><div class="stat"><small>今日 AI 出題</small><b>${s.ai.used}/${s.ai.limit}</b></div>${s.ranks.map(x => `<div class="stat"><small>評級 ${esc(x.rank)}</small><b>${x.n}</b></div>`).join('')}</div></div>
+<div class="stats"><div class="stat"><small>答錯總次數</small><b>${s.players.n}</b></div><div class="stat"><small>有答錯紀錄的學生</small><b>${s.players.p}</b></div><div class="stat"><small>通關人次</small><b>${total}</b></div>${s.ranks.map(x => `<div class="stat"><small>評級 ${esc(x.rank)}</small><b>${x.n}</b></div>`).join('')}</div></div>
 <div class="box"><h2>各關卡答錯次數</h2><p class="hint">次數愈多，代表這一關愈難。</p>${bars(s.stages, x => x.stage, x => x.n, x => x.n + ' 次／' + x.p + ' 人', mS)}</div>
 <div class="box"><h2>近 14 天答錯趨勢</h2>${bars(s.daily, x => x.d.slice(5), x => x.n, x => x.n + ' 次', mD)}</div>
 <div class="box"><h2>排行榜前 10</h2>${s.tops.length ? `<div style="overflow-x:auto"><table><tr><th>#</th><th>暱稱</th><th>題目</th><th>分數</th><th>評級</th><th>年級</th></tr>${s.tops.map((x, i) => `<tr><td>${i + 1}</td><td>${esc(x.name)}</td><td>${esc(x.title)}</td><td>${x.score}</td><td>${esc(x.rank)}</td><td>${x.grade ?? ''}</td></tr>`).join('')}</table></div>` : '<p class="hint">尚無資料</p>'}</div>

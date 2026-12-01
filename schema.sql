@@ -36,9 +36,3 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
-
--- 每日 AI 生成次數（以臺灣時間 UTC+8 的日期計算）
-CREATE TABLE IF NOT EXISTS ai_usage (
-  day TEXT PRIMARY KEY,
-  n INTEGER NOT NULL DEFAULT 0
-);
