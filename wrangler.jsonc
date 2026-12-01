@@ -4,6 +4,6 @@
   "compatibility_date": "2025-01-01",
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
   "d1_databases": [
-    { "binding": "DB", "database_name": "quill-quest-db", "database_id": "REPLACE_WITH_DATABASE_ID" }
+    { "binding": "DB", "database_name": "quill-quest-db", "database_id": "b67856f0-721e-4719-9d14-c73331e970f8" }
   ]
 }
