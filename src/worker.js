@@ -118,7 +118,8 @@ async function teacherStats(env, url) {
     q(`SELECT name,title,score,rank,grade,created_at FROM scores WHERE 1=1${gw} ORDER BY score DESC LIMIT 10`),
     q(`SELECT rank, COUNT(*) n FROM scores WHERE 1=1${gw} GROUP BY rank ORDER BY rank`)
   ]);
-  return json({ grade: g || '', stages, daily, players: players[0], tops, ranks });
+  const ai = await env.DB.prepare('SELECT n FROM ai_usage WHERE day = ?').bind(taiwanDay()).first();
+  return json({ grade: g || '', stages, daily, players: players[0], tops, ranks, ai: { used: ai?.n || 0, limit: dailyLimit(env) } });
 }
 
 async function handleAdmin(req, env, url, me) {
@@ -195,6 +196,16 @@ async function makeTopic(env, title, grade) {
   try { return JSON.parse(m[0]); } catch { return null; }
 }
 
+const dailyLimit = env => Math.max(0, parseInt(env.DAILY_AI_LIMIT ?? '200', 10) || 0);
+const taiwanDay = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+// 每次呼叫 AI 前先占用一格配額；已達上限就回傳 false（單一語句，不會超賣）
+async function takeAiQuota(env) {
+  const row = await env.DB.prepare(
+    'INSERT INTO ai_usage (day, n) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET n = n + 1 WHERE n < ? RETURNING n'
+  ).bind(taiwanDay(), dailyLimit(env)).first();
+  return !!row;
+}
+
 async function handleTopic(req, env, ip) {
   if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
   if (!(req.headers.get('content-type') || '').includes('application/json')) return json({ error: 'bad content type' }, 415);
@@ -206,6 +217,7 @@ async function handleTopic(req, env, ip) {
   if (!env.AI) return json({ error: '導學功能尚未開啟' }, 503);
   if (await limited(env.RL_AI, 'ai:' + ip)) return json({ error: '太多人同時出題，請 1 分鐘後再試' }, 429);
   for (let i = 0; i < 2; i++) {
+    if (!(await takeAiQuota(env))) return json({ error: '今天的魔法書用完了，明天再來，或先選下拉選單裡的題目！' }, 429);
     let o = null;
     try { o = await makeTopic(env, title, grade); } catch (e) { console.log('ai error', String(e)); }
     if (o && o.error) return json({ error: '這個題目不適合，換一個吧！' }, 400);
@@ -283,7 +295,8 @@ export default {
     await env.DB.batch([
       env.DB.prepare("DELETE FROM logs WHERE created_at < datetime('now','-90 days')"),
       env.DB.prepare('DELETE FROM scores WHERE id NOT IN (SELECT id FROM scores ORDER BY score DESC, id ASC LIMIT 500)'),
-      env.DB.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')")
+      env.DB.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')"),
+      env.DB.prepare("DELETE FROM ai_usage WHERE day < date('now','-30 days')")
     ]);
   }
 };

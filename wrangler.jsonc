@@ -9,6 +9,7 @@
     { "name": "RL_LOGIN", "namespace_id": "1002", "simple": { "limit": 5, "period": 60 } },
     { "name": "RL_AI", "namespace_id": "1003", "simple": { "limit": 6, "period": 60 } }
   ],
+  "vars": { "DAILY_AI_LIMIT": "200" },
   "ai": { "binding": "AI", "remote": true },
   "d1_databases": [
     { "binding": "DB", "database_name": "quill-quest-db", "database_id": "b67856f0-721e-4719-9d14-c73331e970f8" }
