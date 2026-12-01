@@ -52,7 +52,7 @@ nav a{display:inline-block;margin:0 6px 6px 0;padding:4px 12px;border:1px solid 
 .row{display:grid;grid-template-columns:90px 1fr 110px;gap:8px;align-items:center;margin:4px 0}.bar{display:block;height:14px;background:#ffd24a;border-radius:3px;min-width:2px}
 .cards{display:flex;gap:12px;flex-wrap:wrap}.card{background:#1d1d1d;border:1px solid #333;border-radius:8px;padding:10px 16px}.card b{font-size:24px;display:block}
 table{width:100%;border-collapse:collapse}td,th{padding:4px 8px;border-bottom:1px solid #333;text-align:left}small{color:#999}</style>
-<h1>老師後台 · 學習統計</h1><nav>${tabs}</nav>
+<p><a href="/" style="color:#ffd24a;text-decoration:none">← 回到遊戲</a></p><h1>老師後台 · 學習統計</h1><nav>${tabs}</nav>
 <div class="cards"><div class="card"><small>答錯總次數</small><b>${players[0].n}</b></div><div class="card"><small>有答錯紀錄的學生</small><b>${players[0].p}</b></div>
 <div class="card"><small>通關人次</small><b>${sc.reduce((a, x) => a + x.n, 0)}</b></div>${sc.map(x => `<div class="card"><small>評級 ${esc(x.rank)}</small><b>${x.n}</b></div>`).join('')}</div>
 <h2>各關卡答錯次數（愈多代表愈難）</h2>${stages.map(x => `<div class="row"><span>${esc(x.stage)}</span>${bar(x.n, mS)}<span>${x.n} 次／${x.p} 人</span></div>`).join('') || '<p>尚無資料</p>'}
