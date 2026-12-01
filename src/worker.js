@@ -143,12 +143,85 @@ async function handleAdmin(req, env, url, me) {
   return json({ ok: true });
 }
 
+
+// ---- 自訂作文題目：AI 生成導學資料 ----
+const AI_MODEL = '@cf/qwen/qwen3.8-27b';
+const METHODS = ['比喻', '擬人', '排比'], ORGANS = ['視覺', '聽覺', '嗅覺', '味覺', '觸覺'];
+const TOPIC_BAD = BAD.filter(w => !['幹', '垃圾', '賤'].includes(w));
+const flatText = s => String(s).toLowerCase().replace(/[\s\-_.*+0-9!@#$%^()]/g, '');
+const badTopic = s => TOPIC_BAD.some(w => flatText(s).includes(w));
+const clip = (s, max) => String(s ?? '').replace(/[\u0000-\u001f<>&"'`\\]/g, '').trim().slice(0, max);
+const FIELDS = { title: 20, key: 6, aim: 30, when: 14, where: 14, who: 12, event: 20, start: 60, middle: 60, end: 60, figure: 60, sense: 60, word: 4, typo: 4 };
+
+function validTopic(o, title) {
+  if (!o || typeof o !== 'object') return null;
+  const t = { title };
+  for (const [k, max] of Object.entries(FIELDS)) {
+    if (k === 'title') continue;
+    t[k] = clip(o[k], max);
+    if (!t[k]) return null;
+  }
+  t.method = METHODS.includes(o.method) ? o.method : null;
+  t.organ = ORGANS.includes(o.organ) ? o.organ : null;
+  if (!t.method || !t.organ) return null;
+  if (t.word.length < 2 || t.typo.length !== t.word.length || t.typo === t.word) return null;
+  if (Object.values(t).some(v => badTopic(v))) return null;
+  return t;
+}
+
+async function makeTopic(env, title, grade) {
+  const level = grade <= 3 ? '三年級（句子短、用字簡單）' : grade === 4 ? '四年級' : grade === 5 ? '五年級' : '六年級（可稍微細緻）';
+  const sys = '你是臺灣國小國語文寫作老師，使用臺灣繁體中文。你要依學生輸入的作文題目，設計「導學關卡」所需的素材。所有句子都用第一人稱「我」的親身經歷口吻，內容正向、適合兒童、具體可想像，不得出現暴力、色情、歧視或個資。用語要符合臺灣習慣（例如「導師」而非「班主任」、「晒」寫成「曬」）。只輸出 JSON，不要其他文字。';
+  const user = `作文題目：「${title}」\n學生程度：${level}\n\n請輸出 JSON，欄位如下（每個欄位都是繁體中文字串）：\n` +
+    `key：題眼，從題目中挑一個最關鍵的詞（2～4 字）\n` +
+    `aim：中心想法，一句話（15 字內），例如「一句鼓勵帶來的改變」\n` +
+    `when：事情發生的時間（如「校慶那天」）\nwhere：地點（如「禮堂」）\nwho：關鍵人物（如「合唱團的同學」）\n` +
+    `event：事件，以「我」開頭（如「我站上舞臺」，12 字內）\n` +
+    `start：故事開頭的一句話（20～35 字）\nmiddle：故事經過中最關鍵的一句話（20～35 字）\nend：故事結尾，說出自己的改變或感受（20～35 字）\n` +
+    `figure：一句用了修辭的佳句（20～35 字）\nmethod：figure 所用的修辭，只能是「比喻」「擬人」「排比」其中之一，且 figure 必須真的用了這個修辭\n` +
+    `sense：一句描寫感官的句子（20～35 字）\norgan：sense 主要用到的感官，只能是「視覺」「聽覺」「嗅覺」「味覺」「觸覺」其中之一\n` +
+    `word：與題目相關、學生容易寫錯的正確詞語（2～3 字）\ntypo：word 的常見錯誤寫法（同樣字數，只錯一個字，必須是字形或字音相近的錯別字，例如「緊張」→「緊漲」、「鼓勵」→「鼓歷」；不可換成另一個正確的詞）\n` +
+    `若題目不適合兒童（暴力、色情、歧視、髒話、個資等）或無法寫成作文，只輸出 {"error":"inappropriate"}。`;
+  const res = await env.AI.run(AI_MODEL, {
+    messages: [{ role: 'system', content: sys }, { role: 'user', content: user }],
+    max_tokens: 900, temperature: 0.6,
+    chat_template_kwargs: { enable_thinking: false },
+    response_format: { type: 'json_object' }
+  });
+  const out = res?.choices?.[0]?.message?.content ?? res?.response ?? res;
+  if (out && typeof out === 'object') return out;
+  const m = String(out || '').replace(/<think>[\s\S]*?<\/think>/g, '').match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  try { return JSON.parse(m[0]); } catch { return null; }
+}
+
+async function handleTopic(req, env, ip) {
+  if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+  if (!(req.headers.get('content-type') || '').includes('application/json')) return json({ error: 'bad content type' }, 415);
+  let b; try { b = await req.json(); } catch { return json({ error: 'bad json' }, 400); }
+  const title = clip(b.title, 20);
+  const grade = Math.min(6, Math.max(3, Math.floor(Number(b.grade)) || 5));
+  if (title.length < 2) return json({ error: '題目至少要 2 個字喔' }, 400);
+  if (badTopic(title) || /https?:|www\.|@/i.test(title)) return json({ error: '這個題目不適合，換一個吧！' }, 400);
+  if (!env.AI) return json({ error: '導學功能尚未開啟' }, 503);
+  if (await limited(env.RL_AI, 'ai:' + ip)) return json({ error: '太多人同時出題，請 1 分鐘後再試' }, 429);
+  for (let i = 0; i < 2; i++) {
+    let o = null;
+    try { o = await makeTopic(env, title, grade); } catch (e) { console.log('ai error', String(e)); }
+    if (o && o.error) return json({ error: '這個題目不適合，換一個吧！' }, 400);
+    const t = validTopic(o, title);
+    if (t) return json({ topic: t });
+  }
+  return json({ error: '魔法書一時想不出來，請再試一次或改選內建題目' }, 502);
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const ip = req.headers.get('cf-connecting-ip') || 'x';
 
     if (url.pathname.startsWith('/api/auth/')) return handleAuth(req, env, url, ip);
+    if (url.pathname === '/api/topic') return handleTopic(req, env, ip);
 
     if (url.pathname === '/api/teacher/stats' || url.pathname === '/api/admin/users') {
       const me = await currentUser(req, env);
