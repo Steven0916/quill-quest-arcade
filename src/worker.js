@@ -144,18 +144,206 @@ async function handleAdmin(req, env, url, me) {
 }
 
 
+
+// ---- 班級、學生登入與我的作文簿 ----
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const newCode = () => [...crypto.getRandomValues(new Uint8Array(6))].map(b => CODE_CHARS[b % CODE_CHARS.length]).join('');
+const MAX_STUDENTS = 100, MAX_CLASSES = 20, MAX_ESSAYS = 200;
+const STUDENT_DAYS = 30;
+const hanLen = s => (String(s).match(/\p{Script=Han}/gu) || []).length;
+const jsonOnly = req => (req.headers.get('content-type') || '').includes('application/json');
+
+async function currentStudent(req, env) {
+  const t = getCookie(req, 'qq_stu');
+  if (!/^[0-9a-f]{64}$/.test(t)) return null;
+  return await env.DB.prepare(
+    "SELECT s.id, s.name, s.seat, s.class_id, c.name AS cls FROM student_sessions x JOIN students s ON s.id = x.student_id JOIN classes c ON c.id = s.class_id WHERE x.token_hash = ? AND x.expires_at > datetime('now')"
+  ).bind(await sha256(t)).first();
+}
+
+async function handleStudent(req, env, url, ip) {
+  const p = url.pathname, secure = url.protocol === 'https:';
+  const view = s => ({ name: s.name, seat: s.seat, cls: s.cls });
+
+  if (p === '/api/student/me' && req.method === 'GET') {
+    const s = await currentStudent(req, env);
+    return json({ student: s ? view(s) : null });
+  }
+  if (p === '/api/student/essays' && req.method === 'GET') {
+    const s = await currentStudent(req, env);
+    if (!s) return json({ error: '請先登入' }, 401);
+    const { results } = await env.DB.prepare('SELECT id, title, grade, rank, pts, max, draft, report, created_at FROM essays WHERE student_id = ? ORDER BY id DESC LIMIT 50').bind(s.id).all();
+    return json({ essays: results });
+  }
+  if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+  if (!jsonOnly(req)) return json({ error: 'bad content type' }, 415);
+
+  if (p === '/api/student/logout') {
+    const t = getCookie(req, 'qq_stu');
+    if (/^[0-9a-f]{64}$/.test(t)) await env.DB.prepare('DELETE FROM student_sessions WHERE token_hash = ?').bind(await sha256(t)).run();
+    return json({ ok: true }, 200, { 'set-cookie': cookie('qq_stu', '', 0, secure) });
+  }
+
+  let b; try { b = await req.json(); } catch { return json({ error: '資料格式錯誤' }, 400); }
+
+  if (p === '/api/student/login') {
+    if (await limited(env.RL_STU, 'stu:' + ip)) return json({ error: '嘗試太多次了，請 1 分鐘後再試' }, 429);
+    const code = String(b.code || '').toUpperCase().replace(/\s/g, '');
+    const seat = Math.floor(Number(b.seat));
+    const raw = String(b.name || '').trim();
+    const name = cleanName(raw);
+    if (!/^[A-Z2-9]{6}$/.test(code)) return json({ error: '班級代碼是 6 個英文字母或數字，請向老師確認' }, 400);
+    if (!raw || (name === DEFAULT_NAME && raw !== DEFAULT_NAME)) return json({ error: '請輸入可以使用的姓名或暱稱（最多 12 字）' }, 400);
+    if (!Number.isFinite(seat) || seat < 1 || seat > 99) return json({ error: '座號請輸入 1～99' }, 400);
+    const cls = await env.DB.prepare('SELECT id, name FROM classes WHERE code = ?').bind(code).first();
+    if (!cls) return json({ error: '找不到這個班級代碼，請再確認' }, 401);
+    let st = await env.DB.prepare('SELECT id, name, seat FROM students WHERE class_id = ? AND seat = ? AND name = ?').bind(cls.id, seat, name).first();
+    if (!st) {
+      const n = await env.DB.prepare('SELECT COUNT(*) n FROM students WHERE class_id = ?').bind(cls.id).first();
+      if (n.n >= MAX_STUDENTS) return json({ error: '這個班級的人數已滿，請聯絡老師' }, 429);
+      await env.DB.prepare('INSERT OR IGNORE INTO students (class_id, name, seat) VALUES (?, ?, ?)').bind(cls.id, name, seat).run();
+      st = await env.DB.prepare('SELECT id, name, seat FROM students WHERE class_id = ? AND seat = ? AND name = ?').bind(cls.id, seat, name).first();
+    }
+    const token = randHex(32);
+    await env.DB.prepare("INSERT INTO student_sessions (token_hash, student_id, expires_at) VALUES (?, ?, datetime('now', ?))")
+      .bind(await sha256(token), st.id, `+${STUDENT_DAYS} days`).run();
+    return json({ student: { name: st.name, seat: st.seat, cls: cls.name } }, 200, { 'set-cookie': cookie('qq_stu', token, STUDENT_DAYS * 86400, secure) });
+  }
+
+  if (p === '/api/student/essays') {
+    const s = await currentStudent(req, env);
+    if (!s) return json({ error: '請先登入' }, 401);
+    if (await limited(env.RL, 'essay:' + s.id)) return json({ error: '操作太頻繁，請稍後再試' }, 429);
+    const draft = String(b.draft || '').replace(/\u0000/g, '').slice(0, 8000);
+    const grade = Math.min(6, Math.max(3, Math.floor(Number(b.grade)) || 5));
+    const rank = ['S', 'A', 'B', 'C'].includes(b.rank) ? b.rank : 'C';
+    const pts = Math.floor(Number(b.pts)), max = Math.floor(Number(b.max));
+    if (hanLen(draft) < 100) return json({ error: '作文太短，無法儲存' }, 400);
+    if (!(pts >= 0 && pts <= 100 && max > 0 && max <= 100)) return json({ error: '分數格式錯誤' }, 400);
+    const title = String(b.title || '').replace(/[\u0000-\u001f<>&"'`\\]/g, '').trim().slice(0, 40) || '我的作文';
+    let report = typeof b.report === 'string' ? b.report.slice(0, 12000) : null;
+    if (report) { try { JSON.parse(report); } catch { report = null; } }
+    const dup = await env.DB.prepare("SELECT id FROM essays WHERE student_id = ? AND draft = ? AND created_at > datetime('now','+8 hours','-10 minutes') LIMIT 1").bind(s.id, draft).first();
+    if (dup) return json({ ok: true, id: dup.id });
+    const cnt = await env.DB.prepare('SELECT COUNT(*) n FROM essays WHERE student_id = ?').bind(s.id).first();
+    if (cnt.n >= MAX_ESSAYS) return json({ error: '作文簿已滿，請請老師協助整理' }, 429);
+    const r = await env.DB.prepare('INSERT INTO essays (student_id, title, grade, rank, pts, max, draft, report) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(s.id, title, grade, rank, pts, max, draft, report).run();
+    return json({ ok: true, id: r.meta.last_row_id }, 201);
+  }
+  return json({ error: 'not found' }, 404);
+}
+
+// ---- 教師：班級與學生作文簿 ----
+async function ownClass(env, me, id) {
+  const c = await env.DB.prepare('SELECT id, name, code, owner_id FROM classes WHERE id = ?').bind(id).first();
+  return c && (me.role === 'admin' || c.owner_id === me.id) ? c : null;
+}
+async function ownStudent(env, me, id) {
+  const s = await env.DB.prepare('SELECT id, class_id, name, seat FROM students WHERE id = ?').bind(id).first();
+  return s && await ownClass(env, me, s.class_id) ? s : null;
+}
+
+async function handleTeacherData(req, env, url, me) {
+  const p = url.pathname;
+  if (p === '/api/teacher/classes') {
+    if (req.method === 'GET') {
+      const { results } = await env.DB.prepare(
+        "SELECT c.id, c.name, c.code, c.created_at, u.username AS owner, (SELECT COUNT(*) FROM students s WHERE s.class_id = c.id) AS students FROM classes c JOIN users u ON u.id = c.owner_id WHERE (? = 1 OR c.owner_id = ?) ORDER BY c.id DESC"
+      ).bind(me.role === 'admin' ? 1 : 0, me.id).all();
+      return json(results);
+    }
+    if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+    if (!jsonOnly(req)) return json({ error: 'bad content type' }, 415);
+    let b; try { b = await req.json(); } catch { return json({ error: 'bad json' }, 400); }
+    if (b.action === 'create') {
+      const name = String(b.name || '').replace(/[\u0000-\u001f<>&"'`\\]/g, '').trim().slice(0, 20);
+      if (!name) return json({ error: '請輸入班級名稱' }, 400);
+      const n = await env.DB.prepare('SELECT COUNT(*) n FROM classes WHERE owner_id = ?').bind(me.id).first();
+      if (n.n >= MAX_CLASSES) return json({ error: '班級數量已達上限' }, 429);
+      for (let i = 0; i < 6; i++) {
+        const code = newCode();
+        try { await env.DB.prepare('INSERT INTO classes (name, code, owner_id) VALUES (?, ?, ?)').bind(name, code, me.id).run(); return json({ ok: true, code }, 201); } catch { /* 代碼重複，再試 */ }
+      }
+      return json({ error: '建立失敗，請再試一次' }, 500);
+    }
+    const id = Math.floor(Number(b.id));
+    const c = await ownClass(env, me, id);
+    if (!c) return json({ error: '找不到班級' }, 404);
+    if (b.action === 'rotate') {
+      for (let i = 0; i < 6; i++) {
+        const code = newCode();
+        try {
+          await env.DB.batch([
+            env.DB.prepare('UPDATE classes SET code = ? WHERE id = ?').bind(code, id),
+            env.DB.prepare('DELETE FROM student_sessions WHERE student_id IN (SELECT id FROM students WHERE class_id = ?)').bind(id)
+          ]);
+          return json({ ok: true, code });
+        } catch { /* 重試 */ }
+      }
+      return json({ error: '更新失敗，請再試一次' }, 500);
+    }
+    if (b.action === 'delete') {
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM essays WHERE student_id IN (SELECT id FROM students WHERE class_id = ?)').bind(id),
+        env.DB.prepare('DELETE FROM student_sessions WHERE student_id IN (SELECT id FROM students WHERE class_id = ?)').bind(id),
+        env.DB.prepare('DELETE FROM students WHERE class_id = ?').bind(id),
+        env.DB.prepare('DELETE FROM classes WHERE id = ?').bind(id)
+      ]);
+      return json({ ok: true });
+    }
+    return json({ error: 'bad action' }, 400);
+  }
+
+  if (p === '/api/teacher/students') {
+    if (req.method === 'GET') {
+      const c = await ownClass(env, me, Math.floor(Number(url.searchParams.get('class'))));
+      if (!c) return json({ error: '找不到班級' }, 404);
+      const { results } = await env.DB.prepare(
+        'SELECT s.id, s.name, s.seat, (SELECT COUNT(*) FROM essays e WHERE e.student_id = s.id) AS essays FROM students s WHERE s.class_id = ? ORDER BY s.seat, s.name'
+      ).bind(c.id).all();
+      return json(results);
+    }
+    if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+    if (!jsonOnly(req)) return json({ error: 'bad content type' }, 415);
+    let b; try { b = await req.json(); } catch { return json({ error: 'bad json' }, 400); }
+    const st = await ownStudent(env, me, Math.floor(Number(b.id)));
+    if (!st) return json({ error: '找不到學生' }, 404);
+    if (b.action === 'delete') {
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM essays WHERE student_id = ?').bind(st.id),
+        env.DB.prepare('DELETE FROM student_sessions WHERE student_id = ?').bind(st.id),
+        env.DB.prepare('DELETE FROM students WHERE id = ?').bind(st.id)
+      ]);
+      return json({ ok: true });
+    }
+    return json({ error: 'bad action' }, 400);
+  }
+
+  if (p === '/api/teacher/essays' && req.method === 'GET') {
+    const st = await ownStudent(env, me, Math.floor(Number(url.searchParams.get('student'))));
+    if (!st) return json({ error: '找不到學生' }, 404);
+    const { results } = await env.DB.prepare('SELECT id, title, grade, rank, pts, max, draft, report, created_at FROM essays WHERE student_id = ? ORDER BY id DESC LIMIT 100').bind(st.id).all();
+    return json({ student: { name: st.name, seat: st.seat }, essays: results });
+  }
+  return json({ error: 'not found' }, 404);
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const ip = req.headers.get('cf-connecting-ip') || 'x';
 
     if (url.pathname.startsWith('/api/auth/')) return handleAuth(req, env, url, ip);
+    if (url.pathname.startsWith('/api/student/')) return handleStudent(req, env, url, ip);
 
-    if (url.pathname === '/api/teacher/stats' || url.pathname === '/api/admin/users') {
+    if (url.pathname === '/api/teacher/stats' || url.pathname === '/api/admin/users' || url.pathname.startsWith('/api/teacher/')) {
       const me = await currentUser(req, env);
       if (!me) return json({ error: '請先登入' }, 401);
       if (me.role === 'pending') return json({ error: '帳號尚未核准' }, 403);
-      return url.pathname === '/api/admin/users' ? handleAdmin(req, env, url, me) : teacherStats(env, url);
+      if (url.pathname === '/api/admin/users') return handleAdmin(req, env, url, me);
+      if (url.pathname === '/api/teacher/stats') return teacherStats(env, url);
+      return handleTeacherData(req, env, url, me);
     }
 
     if (url.pathname === '/api/logs') {
@@ -211,7 +399,8 @@ export default {
     await env.DB.batch([
       env.DB.prepare("DELETE FROM logs WHERE created_at < datetime('now','-90 days')"),
       env.DB.prepare('DELETE FROM scores WHERE id NOT IN (SELECT id FROM scores ORDER BY score DESC, id ASC LIMIT 500)'),
-      env.DB.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')")
+      env.DB.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')"),
+      env.DB.prepare("DELETE FROM student_sessions WHERE expires_at < datetime('now')")
     ]);
   }
 };

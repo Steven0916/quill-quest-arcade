@@ -107,3 +107,9 @@ dialog::backdrop{backdrop-filter:blur(2px)}
 .crit.full span{background:var(--mint);color:#0f3b2c}.crit.part span{background:var(--gold);color:#302033}.crit.none span{background:var(--pink);color:#4a1226}
 .crit .tip{color:#c4b4ce;margin-left:32px;display:inline-block}
 
+/* 我的作文簿 */
+dialog details{background:#18152c;border:2px solid var(--edge);padding:8px 12px;margin:8px 0}
+dialog details summary{cursor:pointer;font-weight:700}
+dialog .essay,.box details .essay{background:#fff8e6;color:#3b2a1c;padding:10px 14px;line-height:1.9;border-left:6px solid var(--gold)}
+.form{display:grid;gap:12px;max-width:420px}.form label{display:grid;gap:4px;font-weight:700}.form input{border:2px solid var(--edge);min-height:44px}
+

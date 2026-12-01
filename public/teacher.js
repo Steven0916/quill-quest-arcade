@@ -66,8 +66,10 @@ async function dashboard(me) {
 <div class="box"><h2>各關卡答錯次數</h2><p class="hint">次數愈多，代表這一關愈難。</p>${bars(s.stages, x => x.stage, x => x.n, x => x.n + ' 次／' + x.p + ' 人', mS)}</div>
 <div class="box"><h2>近 14 天答錯趨勢</h2>${bars(s.daily, x => x.d.slice(5), x => x.n, x => x.n + ' 次', mD)}</div>
 <div class="box"><h2>排行榜前 10</h2>${s.tops.length ? `<div style="overflow-x:auto"><table><tr><th>#</th><th>暱稱</th><th>題目</th><th>分數</th><th>評級</th><th>年級</th></tr>${s.tops.map((x, i) => `<tr><td>${i + 1}</td><td>${esc(x.name)}</td><td>${esc(x.title)}</td><td>${x.score}</td><td>${esc(x.rank)}</td><td>${x.grade ?? ''}</td></tr>`).join('')}</table></div>` : '<p class="hint">尚無資料</p>'}</div>
+<div class="box" id="classes"><h2>班級與學生作文簿</h2><p>載入中…</p></div>
 ${me.role === 'admin' ? '<div class="box" id="users"><h2>帳號管理</h2><p>載入中…</p></div>' : ''}`;
   view.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { grade = b.dataset.g; dashboard(me); });
+  classes();
   if (me.role === 'admin') users();
 }
 
@@ -82,6 +84,61 @@ async function users() {
     if (!r.ok) { $('#umsg').textContent = (await r.json().catch(() => ({}))).error || '操作失敗'; return; }
     users();
   });
+}
+
+
+// ---- 班級與學生作文簿 ----
+const get = u => fetch(u).then(async x => ({ ok: x.ok, d: await x.json().catch(() => ({})) }));
+const confirm2 = (b, label, fn) => { b.onclick = async () => { if (b.dataset.c !== '1') { b.dataset.c = '1'; b.textContent = '再按一次確認'; setTimeout(() => { if (b.isConnected) { b.dataset.c = ''; b.textContent = label } }, 4000); return } await fn() } };
+const reportHTML = R => R.dims.map(d => `<div class="dim"><b>${esc(d.name)}　${'★'.repeat(d.stars)}${'☆'.repeat(5 - d.stars)}　${d.got} / ${d.max}</b>${d.items.map(x => `<p class="crit ${x.got === x.max ? 'full' : x.got ? 'part' : 'none'}"><span>${x.got === x.max ? '✔' : x.got ? '△' : '✘'}</span> ${esc(x.name)}　<small>${x.got} / ${x.max}</small>${x.got < x.max ? `<br><small class="tip">${esc(x.tip)}</small>` : ''}</p>`).join('')}</div>`).join('');
+
+async function classes() {
+  const box = $('#classes');
+  const { ok, d } = await get('/api/teacher/classes');
+  if (!ok) { box.innerHTML = '<h2>班級與學生作文簿</h2><p class="err">無法載入班級。</p>'; return; }
+  box.innerHTML = `<h2>班級與學生作文簿</h2><p class="hint">建立班級後，把「班級代碼」給學生。學生在遊戲的「我的作文簿」輸入班級代碼、姓名和座號就能登入並保存作文。代碼外流時，按「換新代碼」，舊代碼和所有學生的登入會立刻失效。</p>
+<form class="row" id="cf"><input name="name" maxlength="20" required placeholder="班級名稱，例如：五年二班"><button class="primary" type="submit">建立班級</button></form><p class="err" id="cmsg"></p>
+${d.length ? `<div style="overflow-x:auto"><table><tr><th>班級</th><th>班級代碼</th><th>學生</th><th>建立者</th><th></th></tr>${d.map(c => `<tr><td>${esc(c.name)}</td><td><b style="font:16px 'Press Start 2P','Courier New',monospace;color:var(--gold);letter-spacing:2px">${esc(c.code)}</b></td><td>${c.students}</td><td>${esc(c.owner)}</td><td><button class="mini" data-a="view" data-id="${c.id}" data-n="${esc(c.name)}">查看學生</button> <button class="mini" data-a="rotate" data-id="${c.id}">換新代碼</button> <button class="mini" data-a="delete" data-id="${c.id}">刪除班級</button></td></tr>`).join('')}</table></div>` : '<p class="hint">還沒有班級。</p>'}<div id="stuview"></div>`;
+  $('#cf').onsubmit = async e => {
+    e.preventDefault();
+    const r = await post('/api/teacher/classes', { action: 'create', name: new FormData(e.target).get('name') });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { $('#cmsg').textContent = j.error || '建立失敗'; return; }
+    await classes(); $('#cmsg').textContent = '';
+  };
+  box.querySelectorAll('button[data-a]').forEach(b => {
+    const id = +b.dataset.id, label = b.textContent;
+    if (b.dataset.a === 'view') b.onclick = () => students(id, b.dataset.n);
+    else confirm2(b, label, async () => {
+      const r = await post('/api/teacher/classes', { action: b.dataset.a, id });
+      if (!r.ok) { $('#cmsg').textContent = (await r.json().catch(() => ({}))).error || '操作失敗'; return; }
+      classes();
+    });
+  });
+}
+
+async function students(cid, cname) {
+  const v = $('#stuview');
+  v.innerHTML = '<p>載入中…</p>';
+  const { ok, d } = await get('/api/teacher/students?class=' + cid);
+  if (!ok) { v.innerHTML = '<p class="err">無法載入學生。</p>'; return; }
+  v.innerHTML = `<h2>${esc(cname)} · 學生（${d.length}）</h2>${d.length ? `<div style="overflow-x:auto"><table><tr><th>座號</th><th>姓名／暱稱</th><th>作文數</th><th></th></tr>${d.map(s => `<tr><td>${s.seat}</td><td>${esc(s.name)}</td><td>${s.essays}</td><td><button class="mini" data-a="essays" data-id="${s.id}">查看作文</button> <button class="mini" data-a="del" data-id="${s.id}">刪除</button></td></tr>`).join('')}</table></div><p class="hint">學生輸入錯誤的姓名或座號會變成另一位學生，可以在這裡刪除（作文也會一併刪除）。</p>` : '<p class="hint">還沒有學生登入過。</p>'}<div id="essview"></div>`;
+  v.querySelectorAll('button[data-a]').forEach(b => {
+    const id = +b.dataset.id, label = b.textContent;
+    if (b.dataset.a === 'essays') b.onclick = () => essays(id);
+    else confirm2(b, label, async () => { const r = await post('/api/teacher/students', { action: 'delete', id }); if (r.ok) { classes().then(() => students(cid, cname)); } });
+  });
+}
+
+async function essays(sid) {
+  const v = $('#essview');
+  v.innerHTML = '<p>載入中…</p>';
+  const { ok, d } = await get('/api/teacher/essays?student=' + sid);
+  if (!ok) { v.innerHTML = '<p class="err">無法載入作文。</p>'; return; }
+  v.innerHTML = `<h3>${esc(d.student.name)}（${d.student.seat} 號）的作文簿</h3>` + (d.essays.length ? d.essays.map(e => {
+    let R = null; try { R = JSON.parse(e.report); } catch { }
+    return `<details><summary>${esc(e.created_at.slice(0, 10))}　〈${esc(e.title)}〉　${esc(e.rank)}　${e.pts}/${e.max} 分　${(e.draft.match(/\p{Script=Han}/gu) || []).length} 字</summary><p style="white-space:pre-wrap">${esc(e.draft)}</p>${R && R.dims ? reportHTML(R) : ''}</details>`;
+  }).join('') : '<p class="hint">這位學生還沒有作文。</p>');
 }
 
 init();
