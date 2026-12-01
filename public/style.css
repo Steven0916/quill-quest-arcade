@@ -78,9 +78,9 @@ label select{min-height:44px;min-width:220px;border-radius:2px}
 .cheer{background:#2f2750;border-left:6px solid var(--gold);padding:6px 12px}
 
 /* 寫作區：稿紙感 + 積木與標點 */
-textarea{background:#fff8e6;color:#3b2a1c;font-size:18px;line-height:36px;min-height:240px;border:3px solid var(--gold);padding:8px 14px;box-shadow:inset 0 0 0 2px #e8d6a8;
+.box textarea,textarea{background:#fff8e6;color:#3b2a1c;font-size:18px;line-height:36px;min-height:240px;border:3px solid var(--gold);padding:8px 14px;box-shadow:inset 0 0 0 2px #e8d6a8;
   background-image:repeating-linear-gradient(transparent 0 35px,#e4d3ab 35px 36px);background-attachment:local}
-textarea:focus{outline:3px solid #ffd36d88;outline-offset:2px}
+.box textarea:focus,textarea:focus{outline:3px solid #ffd36d88;outline-offset:2px}
 .blocks,.puncts{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 10px}
 .blk{text-align:left;background:#2f3a5c;border-color:#5b79b8;font-weight:600;line-height:1.5}
 .blk:hover{background:#3a4a74}
