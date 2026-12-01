@@ -3,6 +3,24 @@ const json = (d, s = 200) => new Response(JSON.stringify(d), { status: s, header
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+    if (url.pathname === '/api/logs') {
+      if (req.method === 'GET') {
+        const all = await env.DB.prepare('SELECT stage, COUNT(*) n FROM logs GROUP BY stage').all();
+        const pid = (url.searchParams.get('pid') || '').slice(0, 64);
+        const mine = pid ? await env.DB.prepare('SELECT stage, COUNT(*) n FROM logs WHERE pid=? GROUP BY stage').bind(pid).all() : { results: [] };
+        return json({ all: all.results, mine: mine.results });
+      }
+      if (req.method === 'POST') {
+        let b; try { b = await req.json(); } catch { return json({ error: 'bad json' }, 400); }
+        const pid = String(b.pid || '').slice(0, 64), stage = String(b.stage || '').slice(0, 20);
+        if (!pid || !stage) return json({ error: 'bad input' }, 400);
+        const grade = Math.min(6, Math.max(1, Math.floor(Number(b.grade)) || 5));
+        await env.DB.prepare('INSERT INTO logs (pid,name,stage,grade) VALUES (?,?,?,?)')
+          .bind(pid, String(b.name || '').slice(0, 12), stage, grade).run();
+        return json({ ok: true }, 201);
+      }
+      return json({ error: 'method not allowed' }, 405);
+    }
     if (url.pathname !== '/api/scores') return env.ASSETS.fetch(req);
     if (req.method === 'GET') {
       const { results } = await env.DB.prepare(
